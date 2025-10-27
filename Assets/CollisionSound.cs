@@ -16,12 +16,20 @@ public class CollisionSound : MonoBehaviour
     private readonly HashSet<string> collisionTracker = new HashSet<string>();
 
     public static StringBuilder collisions = new StringBuilder();
+    public static StringBuilder hitSide = new StringBuilder();
+    public static StringBuilder directionInRelationToSignal = new StringBuilder();
 
     public static int counter;
 
     private const float MAX_DISTANCE = 2.5f;
 
     private const float MIN_DISTANCE = 1.2f;
+
+    private float timer = 0;
+    private float frequency = 0.5f;
+    private float countOfDirections = 10;
+    private float currentCountOfDirections;
+    private GameObject currentHitGameObject;
 
     // Start is called before the first frame update
     void Start()
@@ -67,9 +75,57 @@ public class CollisionSound : MonoBehaviour
             }
             else if (distance <= MIN_DISTANCE && collisionTracker.Add(gameObject.name))
             {
+                currentHitGameObject = gameObject;
+                timer = 1;
+                currentCountOfDirections = countOfDirections;
+
+                LogDataDirection();
+                LogDataSide(gameObject.name);
+
                 collisions.AppendLine($"Collision with {gameObject.name}");
                 counter++;
             }
+        }
+
+        if (currentHitGameObject != null && currentCountOfDirections > 0 && timer >= 0)
+        {
+            timer -= Time.deltaTime;
+            if (timer <= 0)
+            {
+                LogDataDirection();
+
+                timer = frequency;
+                currentCountOfDirections--;
+            }
+        }
+    }
+
+
+    private void LogDataDirection()
+    {
+        Vector3 playerForward = GameData.playerHead.forward;
+        Vector3 playerToAudio = (currentHitGameObject.transform.position - GameData.playerHead.position).normalized;
+
+        float angle = Vector3.Angle(playerForward, playerToAudio);
+
+        directionInRelationToSignal.AppendLine($"{gameObject.name}: {angle:F2}");
+    }
+
+    private void LogDataSide(string nameObiect)
+    {
+        Vector3 playerForward = GameData.playerHead.forward;
+        Vector3 playerToAudio = (currentHitGameObject.transform.position - GameData.playerHead.position).normalized;
+
+        Vector3 crossProduct = Vector3.Cross(playerForward, playerToAudio);
+        float sideIndicator = crossProduct.y;
+
+        if (sideIndicator > 0)
+        {
+            hitSide.AppendLine($"Hit: {nameObiect} side: Left");
+        }
+        else if (sideIndicator < 0)
+        {
+            hitSide.AppendLine($"Hit: {nameObiect} side: Right");
         }
     }
 }
