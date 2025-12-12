@@ -1,45 +1,39 @@
-using Oculus.Interaction;
-using Oculus.Platform.Samples.VrHoops;
+
 using System.Text;
 using UnityEngine;
 using UnityEngine.XR;
 
 public class GyroscopeDataReader : MonoBehaviour
 {
-    private InputDevice headDevice;
+    private bool headDevice;
     private float timer = 0;
     private float frequency = 1f;
 
-    void Start()
+    void Awake()
     {
-        GameData.data = new StringBuilder();
-        var devices = new System.Collections.Generic.List<InputDevice>();
-        InputDevices.GetDevicesWithCharacteristics(InputDeviceCharacteristics.HeadMounted, devices);
-        if (devices.Count > 0)
-        {
-            headDevice = devices[0];
-        }
-        else
-        {
-            Debug.LogError("Not found VR!");
-        }
-
         GameData.playerHead = transform;
+        headDevice = true;
+
+        if (GameData.dataGyroscope == null)
+            GameData.dataGyroscope = new();
     }
 
     void Update()
     {
-        if (!headDevice.isValid) return;
+        if(GameData.isHitting && timer <= 0)
+                    timer = frequency;
 
-        if (headDevice.TryGetFeatureValue(CommonUsages.deviceRotation, out Quaternion rotation))
+        if (!headDevice) return;
+
+        if (headDevice)
         {
             if (timer >= 0)
             {
                 timer -= Time.deltaTime;
                 if (timer <= 0)
                 {
-                    GameData.gyroscope = rotation.eulerAngles;
-                    GameData.data.AppendLine($"{rotation.eulerAngles}");
+                    GameData.gyroscope = transform.rotation.eulerAngles;
+                    GameData.dataGyroscope.AppendLine($"{transform.rotation.eulerAngles}");
 
                     timer = frequency;
                 }
