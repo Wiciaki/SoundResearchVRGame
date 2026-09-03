@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text;
+
 using UnityEngine;
 
 public class CollisionSound : MonoBehaviour
@@ -13,7 +14,6 @@ public class CollisionSound : MonoBehaviour
 
     [Header("Direction Login")]
     [SerializeField, Range(1, 30)] private int directionSamples = 10;
-    [SerializeField, Range(0.1f, 2f)] private float sampleInterval = 0.5f;
 
     private struct SoundSource
     {
@@ -35,7 +35,7 @@ public class CollisionSound : MonoBehaviour
     private Transform headTf;
     private readonly List<SoundSource> sources = new();
     private readonly List<ActiveSample> activeSamples = new();
-    private readonly HashSet<int> insideThisFrame = new();
+    private readonly HashSet<EntityId> insideThisFrame = new();
 
     public static readonly StringBuilder Collisions = new();
     public static readonly StringBuilder HitSide = new();
@@ -120,7 +120,7 @@ public class CollisionSound : MonoBehaviour
                 src.tf.position = new Vector3(src.tf.position.x, playerPos.y, src.tf.position.z);
 
             float dist = Vector3.Distance(src.col.ClosestPoint(playerPos), playerPos);
-            int id = src.go.GetInstanceID();
+            var id = src.go.GetEntityId();
 
             bool isInside = dist <= minDistance;
             if (isInside)

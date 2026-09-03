@@ -1,8 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
+
 using UnityEditor.Rendering;
+
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR;
@@ -72,6 +75,16 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         if (!playerInput) { Debug.LogError("PlayerInput missing!"); enabled = false; return; }
 
         var actions = playerInput.actions;
+
+        if (actions == null)
+        {
+            Debug.LogError("PlayerInput.actions is NULL — broken asset reference");
+            return;
+        }
+        Debug.Log($"asset: {actions.name}  ({UnityEditor.AssetDatabase.GetAssetPath(actions)})");
+        foreach (var map in actions.actionMaps)
+            Debug.Log($"[{map.name}] -> {string.Join(", ", map.actions.Select(a => a.name))}");
+
         moveAction = actions["XRI Left Locomotion/Move"];
         primaryButtonAction = actions["XRI Right Interaction/Select"];
         snapTurnAction = actions["XRI Right Locomotion/Snap Turn"];
