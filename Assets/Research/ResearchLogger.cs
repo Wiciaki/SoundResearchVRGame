@@ -261,6 +261,13 @@ public sealed class ResearchLogger : MonoBehaviour
         Debug.Log($"[ResearchLogger] Session saved to {SessionDir}");
     }
 
+    /// <summary>Write an auxiliary file (e.g. layout.csv) into the session folder.</summary>
+    public void WriteFile(string fileName, string content)
+    {
+        try { File.WriteAllText(Path.Combine(SessionDir, fileName), content, new UTF8Encoding(false)); }
+        catch (Exception e) { Debug.LogWarning($"[ResearchLogger] Could not write {fileName}: {e.Message}"); }
+    }
+
     public void Flush()
     {
         try { trajectory?.Flush(); events?.Flush(); }

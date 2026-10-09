@@ -104,3 +104,4 @@ QUESTIONNAIRE/
 # Study plan and downloaded session data (personal data, never commit)
 plan/
 sessions/
+analysis/

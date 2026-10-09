@@ -103,6 +103,14 @@ spatializera (pusta = brak HRTF), `spatializerActive`, częstotliwość próbkow
 wszystkie pola warunku z `session_config.json`. Pozwala po fakcie sprawdzić, w jakich
 warunkach powstały dane.
 
+### layout.csv (zapisywany na starcie)
+
+Obrys wszystkiego, co ma collider i znaczenie dla nawigacji, w układzie świata tej sesji
+(po ewentualnym odbiciu lustrzanym): kolumny `group` (`start`, `training`, `maze`, `static`,
+`finish_training`, `finish_maze`), `name`, `shape` (`point`, `box`, `circle`), `x`, `z`,
+`yaw_deg`, `size_x`, `size_z`, `radius`. Skrypt analizy rysuje na nim trajektorie i liczy
+najkrótszą możliwą drogę do mety.
+
 ### trajectory.csv (`trajectoryHz`, domyślnie 20 Hz)
 
 | kolumna | opis |
@@ -147,26 +155,50 @@ wypadały ok. 0,7 m dalej od ściany niż obecne.
 `mirrorPlaneX`, warunek. Przy przerwaniu sesji (`completed: false`) pola czasu i dystansu
 są puste, ale CSV zostają kompletne do ostatniej sekundy.
 
+## Analiza
+
+`Tools/analyze_sessions.py` (Python 3, bez zależności; matplotlib tylko do wykresów) składa
+sesje w dwie tabele:
+
+```powershell
+python .\Tools\analyze_sessions.py --sessions .\sessions --plan .\plan\plan.csv --pre .\pre.csv --post .\post.csv --out .\analysis --plots
+```
+
+| plik | zawartość |
+|---|---|
+| `analysis/sessions.csv` | jeden wiersz na sesję: warunek z `meta.json`, czas i dystans labiryntu, `zone_enter` (łącznie i na strony), `contact`, prędkość, udział czasu w ruchu, tempo obrotów głowy (deg/s), udział czasu w zasięgu dźwięku, średnia i minimalna odległość od przeszkody, `zone_enter` na 10 m, najkrótsza ścieżka (A* na `layout.csv`, promień ciała 0,3 m) i `routeEfficiency` = najkrótsza / przebyta |
+| `analysis/participants.csv` | jeden wiersz na uczestnika: ostatnia ukończona sesja, warunek z `plan.csv` i zgodność z `meta.json`, PRE (metryczka, słuch, VRSQ), POST (Raw TLX i 6 skal, oceny dźwięku z odwróceniem pozycji negatywnych, samoocena, MEC Self-Location, użyteczność, VRSQ i delta), pytania otwarte |
+| `analysis/plots/<sesja>.png` | mapa labiryntu z trajektorią głowy, najkrótszą ścieżką, punktami `zone_enter` i `contact` |
+
+`pre.csv` i `post.csv` to eksporty odpowiedzi z Google Forms; kolumny są rozpoznawane po
+tytułach pytań, więc kolejność nie ma znaczenia. Sesje przerwane (`completed: false`) też
+trafiają do `sessions.csv` z metrykami policzonymi do ostatniej próbki. Lista kontrolna
+przebiegu sesji i kryteria pilotażu: `PROTOKOL.md`. Folder `analysis/` jest w `.gitignore`.
+
 ## Audio
 
 Szum (biały albo różowy, `noiseColor`) jest generowany proceduralnie (`WhiteNoiseClip`)
 z deterministycznym seedem i przenikaniem 50 ms na styku pętli, więc pętla nie ma słyszalnego
 styku, a każdy uczestnik słyszy ten sam sygnał.
 
-Każda przeszkoda ma własny emiter na wysokości uszu, przesuwany co klatkę do najbliższego
-punktu fizycznego collidera. Długa ściana brzmi tak samo głośno na całej długości, walec
-słychać od powierzchni, nie od osi, a tłumienie zależy od realnej poziomej odległości do
-przeszkody (wcześniej do jej środka plus 1,4 m różnicy wysokości do podłogi). Przy
-`spatialize = true` wystarczy wybrać plugin w *Project Settings > Audio > Spatializer
-Plugin* (Meta XR Audio SDK albo Steam Audio), żeby włączyć HRTF. Bez pluginu Unity
-stosuje tylko panoramę stereo i tłumienie odległością, co `meta.json` odnotowuje
-(`spatializerActive: false`).
+Każda przeszkoda ma własny emiter na wysokości uszu, przesuwany co klatkę do punktu fizycznego
+collidera najbliższego głowie uczestnika (nie korzeniowi XR Origin, który rusza się tylko przy
+lokomocji drążkiem). Długa ściana brzmi tak samo głośno na całej długości, walec słychać od
+powierzchni, nie od osi, a tłumienie zależy od realnej poziomej odległości do przeszkody.
+
+HRTF: w projekcie jest Meta XR Audio SDK (`com.meta.xr.sdk.audio`), a w *Project Settings >
+Audio > Spatializer Plugin* wybrany jest **Meta XR Audio**. Źródła mają `spatialize = true`,
+więc przy `spatialize: true` w konfiguracji działa pełna binauralizacja (przód/tył, góra/dół),
+a `meta.json` zapisuje `spatializerActive: true` i nazwę pluginu. Gdyby plugin zniknął z ustawień,
+Unity wróci do panoramy stereo i tłumienia odległością, a `meta.json` pokaże `spatializerActive: false`.
 
 ## Build na Quest
 
-Projekt celuje w Androida (pakiet `com.DefaultCompany.VRTemplate`). W Unity Hub przy
-wersji 6000.6.0f1 musi być zainstalowany moduł *Android Build Support* z OpenJDK i SDK/NDK;
-bez niego nie da się zrobić builda na gogle.
+Projekt celuje w Androida (pakiet `com.DefaultCompany.VRTemplate`), wersja edytora 6000.6.5f1
+z modułem *Android Build Support*. Do zbudowania APK potrzebne są jeszcze JDK 17, Android SDK
+(API 35+) i NDK 27: albo podmoduły *OpenJDK* i *Android SDK & NDK Tools* w Unity Hub, albo
+własne instalacje wskazane w *Edit > Preferences > External Tools* (na tej maszynie: JDK w
+`C:\Program Files\Microsoft\jdk-17`, SDK i NDK w `%LOCALAPPDATA%\Android\Sdk`).
 
 ## Skrypty
 
@@ -185,3 +217,6 @@ bez niego nie da się zrobić builda na gogle.
 | `Assets/Research/WhiteNoiseClip.cs` | generator szumu |
 | `Tools/New-StudyPlan.ps1` | zrównoważony przydział warunków + pliki konfiguracyjne |
 | `Tools/Push-SessionConfig.ps1`, `Tools/Pull-Sessions.ps1` | adb: wgranie konfiguracji, pobranie sesji |
+| `Tools/analyze_sessions.py` | agregacja sesji i kwestionariuszy, najkrótsza ścieżka, wykresy |
+| `Assets/Research/LayoutWriter.cs` | zapis `layout.csv` (obrys labiryntu) na starcie sesji |
+| `PROTOKOL.md` | lista kontrolna sesji i kryteria pilotażu |

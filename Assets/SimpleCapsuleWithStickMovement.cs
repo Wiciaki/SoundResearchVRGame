@@ -96,6 +96,7 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         lastPos = GameData.playerHead ? GameData.playerHead.position : transform.position;
 
         CollectFinishZones();
+        LayoutWriter.Write(lab1.transform.parent, lab1, lab2, trainingFinish, mazeFinish, transform.position);
 
         ResearchLogger.Instance.SetStage("intro");
 
