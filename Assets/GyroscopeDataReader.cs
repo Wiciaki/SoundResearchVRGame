@@ -1,44 +1,20 @@
-
-using System.Text;
 using UnityEngine;
-using UnityEngine.XR;
 
+/// <summary>
+/// Sits on the XR camera (head). Publishes the head transform for the other
+/// scripts; the actual pose sampling is done by <see cref="ResearchLogger"/>
+/// at a fixed rate with timestamps, in trajectory.csv.
+/// (Class name kept so the existing scene reference stays valid.)
+/// </summary>
 public class GyroscopeDataReader : MonoBehaviour
 {
-    private bool headDevice;
-    private float timer = 0;
-    private float frequency = 1f;
-
-    void Awake()
+    private void Awake()
     {
         GameData.playerHead = transform;
-        headDevice = true;
-
-        if (GameData.dataGyroscope == null)
-            GameData.dataGyroscope = new();
     }
 
-    void Update()
+    private void OnDestroy()
     {
-        if(GameData.isHitting && timer <= 0)
-                    timer = frequency;
-
-        if (!headDevice) return;
-
-        if (headDevice)
-        {
-            if (timer >= 0)
-            {
-                timer -= Time.deltaTime;
-                if (timer <= 0)
-                {
-                    GameData.gyroscope = transform.rotation.eulerAngles;
-                    GameData.dataGyroscope.AppendLine($"{transform.rotation.eulerAngles}");
-
-                    timer = frequency;
-                }
-            }
-            GameData.playerHeadPosition = transform.position;
-        }
+        if (GameData.playerHead == transform) GameData.playerHead = null;
     }
 }

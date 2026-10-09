@@ -97,3 +97,10 @@ InitTestScene*.unity*
 
 # Auto-generated scenes by play mode tests
 /[Aa]ssets/[Ii]nit[Tt]est[Ss]cene*.unity*
+
+# Research questionnaires and pricing (kept out of the repo)
+QUESTIONNAIRE/
+
+# Study plan and downloaded session data (personal data, never commit)
+plan/
+sessions/

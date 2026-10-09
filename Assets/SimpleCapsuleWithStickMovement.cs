@@ -1,23 +1,25 @@
-using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text;
-
+using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// Experiment flow for the sound labyrinth: start, switching between labyrinths,
-/// time and distance measurement and saving the results.
+/// Experiment flow for the sound labyrinth: intro (with loudness calibration),
+/// training room (Lab1), measured labyrinth (Lab2), end of session.
 /// Locomotion (stick movement, snap turn, gravity) is handled entirely by the
 /// XRI locomotion providers on the XR Origin rig; this script does not move the player.
+///
+/// All measurements are streamed by <see cref="ResearchLogger"/>; this class only
+/// tracks maze time/distance for the summary and drives the stage transitions.
+/// Conditions (mirrored maze, calibration on/off, minimum training time) come
+/// from <see cref="SessionConfig"/>.
 /// </summary>
 [RequireComponent(typeof(CharacterController))]
 public class SimpleCapsuleWithStickMovement : MonoBehaviour
 {
     [Header("Input")]
-    [Tooltip("Action path in the project-wide XRI Default Input Actions asset used to confirm (start / next labyrinth).")]
-    [SerializeField] private string confirmActionPath = "XRI Right Interaction/Select";
+    [Tooltip("Input System binding used to confirm (start / next labyrinth / finish). Default: A button on the right controller, as the on-screen instructions say.")]
+    [SerializeField] private string confirmBinding = "<XRController>{RightHand}/primaryButton";
 
     [Header("Labyrinths")]
     [SerializeField] private GameObject lab1;
@@ -25,114 +27,168 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
     [SerializeField] private GameObject startPanel;
     [SerializeField] private GameObject measurePanel;
 
+    private const string CalibrationHint =
+        "\nPrzed Tobą słychać szum przeszkody. Ustaw jego głośność na lewym kontrolerze: Y głośniej, X ciszej.";
+
     // --- Measurement ---
     public static bool isMeasuring = false;
-    private float timeCounter = 0f;
-    private float distanceCounter = 0f;
+    private float mazeTime = 0f;
+    private float mazeDistance = 0f;
+    private float totalDistance = 0f;
     private Vector3 lastPos;
+    private double trainingStart = double.NaN;
 
     // --- State ---
     private CharacterController body;
+    private SessionConfig cfg;
     private InputAction confirmAction;
-    private readonly List<Collider> finishZones = new();
+    private VolumeCalibration calibration;
+    private readonly List<Collider> trainingFinish = new();
+    private readonly List<Collider> mazeFinish = new();
     private bool started = false;
-    private bool finished = false;
+    private bool onFinish = false;
+    private bool sessionEnded = false;
 
     private void Awake()
     {
         body = GetComponent<CharacterController>();
+        GameData.playerBody = transform;
 
         if (!lab1 || !lab2) { Debug.LogError("Assign Lab1 and Lab2!", this); enabled = false; return; }
 
-        var actions = InputSystem.actions;
-        if (actions == null)
-        {
-            Debug.LogError("No project-wide Input Actions asset. Set 'XRI Default Input Actions' in Project Settings > Input System Package.", this);
-            enabled = false;
-            return;
-        }
+        // Dedicated action so the confirm button is not shared with XRI grab/select (grip).
+        confirmAction = new InputAction("ResearchConfirm", InputActionType.Button, confirmBinding);
+#if UNITY_EDITOR
+        confirmAction.AddBinding("<Keyboard>/space");
+#endif
 
-        confirmAction = actions.FindAction(confirmActionPath, throwIfNotFound: false);
-        if (confirmAction == null)
+        if (!TryGetComponent<PhysicalContactLogger>(out _))
+            gameObject.AddComponent<PhysicalContactLogger>();
+
+        // Touch the logger early so meta.json exists before anything else happens.
+        var logger = ResearchLogger.Instance;
+        cfg = logger.Config;
+
+        AudioListener.volume = cfg.startVolume;
+
+        if (cfg.mazeMirror)
         {
-            Debug.LogError($"Action '{confirmActionPath}' not found in '{actions.name}'.", this);
-            enabled = false;
-            return;
+            Transform map = lab1.transform.parent ? lab1.transform.parent : lab1.transform;
+            float cx = MazeMirror.Apply(map, transform);
+            logger.MirrorPlaneX = cx;
+            logger.LogEvent("maze_mirror", "", "", cx);
         }
     }
 
-    private void OnEnable()
-    {
-        // Project-wide actions are already enabled by the Input System; this is a harmless safety net.
-        // The action is shared with the XRI interactors, so it is deliberately never disabled here.
-        confirmAction?.Enable();
-    }
+    private void OnEnable() => confirmAction?.Enable();
+    private void OnDisable() => confirmAction?.Disable();
+    private void OnDestroy() => confirmAction?.Dispose();
 
     private void Start()
     {
+        lab1.SetActive(true);
         lab2.SetActive(false);
         if (startPanel) startPanel.SetActive(true);
         if (measurePanel) measurePanel.SetActive(false);
         lastPos = transform.position;
 
-        CollectFinishZones(lab1);
-        CollectFinishZones(lab2);
-        if (finishZones.Count == 0)
-            Debug.LogWarning("No collider tagged 'Finish' found in Lab1/Lab2.", this);
+        CollectFinishZones();
+
+        ResearchLogger.Instance.SetStage("intro");
+
+        if (cfg.volumeCalibration && GameData.playerHead)
+        {
+            calibration = VolumeCalibration.Begin(gameObject, GameData.playerHead, cfg);
+            AppendCalibrationHint();
+        }
+        else
+        {
+            ResearchLogger.Instance.LogEvent("volume_fixed", "", "", AudioListener.volume);
+        }
     }
 
     private void Update()
     {
-        finished = IsInFinishZone();
+        if (sessionEnded) return;
 
+        // Distance travelled (horizontal) for the whole session and for the maze stage.
+        Vector3 current = transform.position;
+        float step = Vector3.Distance(new Vector3(current.x, 0, current.z), new Vector3(lastPos.x, 0, lastPos.z));
+        lastPos = current;
+        totalDistance += step;
         if (isMeasuring)
         {
-            Vector3 current = transform.position;
-            distanceCounter += Vector3.Distance(current, lastPos);
-            timeCounter += Time.deltaTime;
-            lastPos = current;
+            mazeDistance += step;
+            mazeTime += Time.unscaledDeltaTime;
+        }
+
+        bool nowOnFinish = IsInFinishZone();
+        if (nowOnFinish != onFinish)
+        {
+            onFinish = nowOnFinish;
+            ResearchLogger.Instance.LogEvent(onFinish ? "finish_enter" : "finish_exit");
         }
 
         if (!confirmAction.WasPressedThisFrame()) return;
+        ResearchLogger.Instance.LogEvent("confirm_press", onFinish ? "on_finish" : "off_finish");
 
         if (!started)
         {
             started = true;
+            if (calibration) { calibration.End(); calibration = null; }
             if (startPanel) startPanel.SetActive(false);
             lab1.SetActive(true);
             lab2.SetActive(false);
+            trainingStart = ResearchLogger.Instance.Now;
+            ResearchLogger.Instance.SetStage("training");
             return;
         }
 
-        if (lab1.activeInHierarchy && finished)
+        if (!onFinish) return;
+
+        if (lab1.activeInHierarchy)
         {
+            double trained = ResearchLogger.Instance.Now - trainingStart;
+            if (trained < cfg.minTrainingSeconds)
+            {
+                ResearchLogger.Instance.LogEvent("confirm_ignored", "training_too_short", "", (float)trained);
+                return;
+            }
+            ResearchLogger.Instance.TrainingSeconds = (float)trained;
             lab1.SetActive(false);
             lab2.SetActive(true);
             if (measurePanel) measurePanel.SetActive(false);
             StartMeasurement();
         }
-        else if (lab2.activeInHierarchy && finished)
+        else if (lab2.activeInHierarchy)
         {
-            SaveResearch();
-#if UNITY_EDITOR
-            UnityEditor.EditorApplication.isPlaying = false;
-#else
-            Application.Quit();
-#endif
+            EndSession();
         }
     }
 
-    private void CollectFinishZones(GameObject lab)
+    /// <summary>
+    /// Training finish = Finish-tagged colliders under Lab1. Maze finish = every other
+    /// Finish-tagged collider in the scene (in Map.prefab the maze finish plane is a
+    /// sibling of Lab2, not a child, so searching only under Lab2 found nothing).
+    /// </summary>
+    private void CollectFinishZones()
     {
-        foreach (var col in lab.GetComponentsInChildren<Collider>(true))
-            if (col.CompareTag("Finish")) finishZones.Add(col);
+        foreach (var col in FindObjectsByType<Collider>(FindObjectsInactive.Include))
+        {
+            if (!col.CompareTag("Finish")) continue;
+            if (col.transform.IsChildOf(lab1.transform)) trainingFinish.Add(col);
+            else mazeFinish.Add(col);
+        }
+        if (trainingFinish.Count == 0) Debug.LogWarning("No Finish zone found under Lab1.", this);
+        if (mazeFinish.Count == 0) Debug.LogWarning("No maze Finish zone found in the scene.", this);
     }
 
-    /// <summary>True when the body capsule (driven by XRI to follow the head) stands over an active Finish zone.</summary>
+    /// <summary>True when the body capsule (driven by XRI to follow the head) stands over the finish zone of the current stage.</summary>
     private bool IsInFinishZone()
     {
+        var zones = lab2.activeInHierarchy ? mazeFinish : trainingFinish;
         Vector3 p = body.bounds.center;
-        foreach (var zone in finishZones)
+        foreach (var zone in zones)
         {
             if (!zone || !zone.enabled || !zone.gameObject.activeInHierarchy) continue;
             Bounds b = zone.bounds;
@@ -142,34 +198,38 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         return false;
     }
 
+    private void AppendCalibrationHint()
+    {
+        if (!startPanel) return;
+        var text = startPanel.GetComponentInChildren<TMP_Text>(true);
+        if (!text || text.text.Contains("głośniej")) return;
+        int cut = text.text.LastIndexOf('\n');
+        text.text = cut > 0
+            ? text.text.Substring(0, cut) + CalibrationHint + text.text.Substring(cut)
+            : text.text + CalibrationHint;
+    }
+
     private void StartMeasurement()
     {
         isMeasuring = true;
-        timeCounter = 0f;
-        distanceCounter = 0f;
+        mazeTime = 0f;
+        mazeDistance = 0f;
         lastPos = transform.position;
-        CollisionSound.ResetLogs();
+        CollisionSound.ResetCounters();
+        ResearchLogger.Instance.SetStage("maze");
     }
 
-    private void SaveResearch()
+    private void EndSession()
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"Czas: {timeCounter:F2} s");
-        sb.AppendLine($"Kolizje: {CollisionSound.Counter}");
-        sb.AppendLine($"Trasa: {distanceCounter:F2} m");
-        sb.AppendLine();
-        sb.AppendLine("=== KOLIZJE ===");
-        sb.Append(CollisionSound.Collisions);
-        sb.AppendLine();
-        sb.AppendLine("=== STRONA ===");
-        sb.Append(CollisionSound.HitSide);
-        sb.AppendLine();
-        sb.AppendLine("=== KĄT ===");
-        sb.Append(GameData.dataGyroscope);
+        isMeasuring = false;
+        sessionEnded = true;
+        ResearchLogger.Instance.SetStage("finished");
+        ResearchLogger.Instance.EndSession(true, mazeTime, mazeDistance, totalDistance);
 
-        string file = $"badanie_{DateTime.UtcNow:yyyy-MM-dd_HH-mm-ss}.txt";
-        string path = Path.Combine(Application.persistentDataPath, file);
-        File.WriteAllText(path, sb.ToString());
-        Debug.Log($"Zapisano: {path}");
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
     }
 }

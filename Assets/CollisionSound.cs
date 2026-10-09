@@ -1,59 +1,100 @@
 using System.Collections.Generic;
-using System.Text;
-
 using UnityEngine;
 
+/// <summary>
+/// Drives the sound-emitting obstacles of one labyrinth and detects "zone entries":
+/// the moment the participant comes within <c>soundMinDistance</c> of an obstacle
+/// (full volume), with hysteresis out to <c>soundMaxDistance</c> (silence).
+///
+/// Each obstacle gets its own emitter object (the AudioSource serialized on the
+/// obstacle is only a template and is disabled). Every frame the emitter is moved
+/// to the point of the obstacle's physical collider nearest to the participant, at
+/// ear height. So a long wall sounds equally loud along its whole face, a wide
+/// cylinder is heard from its surface rather than its axis, and the distance the
+/// rolloff uses is the real horizontal gap to the obstacle, not the gap to its centre
+/// plus the vertical offset to the floor.
+///
+/// Every emitter plays the same procedurally generated noise, so there is no loop
+/// seam. Each starts at a random phase so 200+ sources do not add up coherently.
+///
+/// Sonification (session_config.json):
+///   continuous  steady noise, loudness by distance only (the 2023 behaviour)
+///   pulsed      noise bursts; the burst rate rises from pulseMinHz at soundMaxDistance
+///               to pulseMaxHz at soundMinDistance (parking-sensor metaphor)
+///
+/// Zone entries and exits are streamed to <see cref="ResearchLogger"/>; this class
+/// keeps only the counters needed by the UI/summary.
+/// </summary>
 public class CollisionSound : MonoBehaviour
 {
     [Header("Audio")]
+    [Tooltip("Template sources. Leave empty to use every AudioSource under this object.")]
     [SerializeField] private AudioSource[] audioSources;
 
-    [Header("Detection parameters")]
+    [Header("Detection parameters (overridden by session_config.json when present)")]
     [SerializeField, Range(0.1f, 5f)] private float minDistance = 1.2f;
     [SerializeField, Range(1f, 10f)] private float maxDistance = 2.5f;
 
-    [Header("Direction Login")]
-    [SerializeField, Range(1, 30)] private int directionSamples = 10;
-
     private struct SoundSource
     {
-        public GameObject go;
-        public Transform tf;
-        public Collider col;
+        public Transform tf;        // the obstacle
+        public Collider col;        // its physical collider
+        public Transform emitter;   // runtime object carrying the playing AudioSource
         public AudioSource audio;
-        public bool wasInside;
+        public string name;
+        public bool inside;
+        public float phase;         // pulsed mode: 0..1 within the current burst cycle
+        public bool pulsing;        // pulsed mode: volume is currently being modulated
     }
 
-    private struct ActiveSample
-    {
-        public int sourceIndex;
-        public float timer;
-        public int remainingSamples;
-    }
+    /// <summary>The CollisionSound of the currently active labyrinth (null if none).</summary>
+    public static CollisionSound Active { get; private set; }
+
+    /// <summary>Number of zone entries since the last <see cref="ResetCounters"/>.</summary>
+    public static int Counter { get; private set; }
+
+    // Live readouts for the trajectory log
+    public string NearestName { get; private set; } = "";
+    public float NearestDistance { get; private set; } = float.NaN;
+    public float NearestAzimuthDeg { get; private set; } = float.NaN;
+    public int InsideCount { get; private set; }
 
     private Transform playerTf;
     private Transform headTf;
+    private Transform emitterRoot;
     private readonly List<SoundSource> sources = new();
-    private readonly List<ActiveSample> activeSamples = new();
-    private readonly HashSet<EntityId> insideThisFrame = new();
+    private SessionConfig cfg;
+    private bool initialised;
 
-    public static readonly StringBuilder Collisions = new();
-    public static readonly StringBuilder HitSide = new();
-    public static int Counter;
+    private void OnEnable()
+    {
+        Active = this;
+        if (emitterRoot) emitterRoot.gameObject.SetActive(true);
+    }
+
+    private void OnDisable()
+    {
+        if (Active == this) Active = null;
+        if (emitterRoot) emitterRoot.gameObject.SetActive(false);
+        GameData.isHitting = false;
+    }
 
     private void Start()
     {
-        if (audioSources == null || audioSources.Length == 0)
-        {
-            Debug.LogError($"[{name}] No AudioSource in the array!", this);
-            enabled = false;
-            return;
-        }
+        cfg = ResearchLogger.Instance.Config;
+        minDistance = cfg.soundMinDistance;
+        maxDistance = cfg.soundMaxDistance;
 
-        playerTf = GameObject.Find("PlayerController")?.transform;
+        playerTf = GameData.playerBody;
+        if (!playerTf) playerTf = GameObject.Find("PlayerController")?.transform;
         if (!playerTf)
         {
-            Debug.LogError("PlayerController not found");
+            var cc = FindAnyObjectByType<CharacterController>();
+            if (cc) playerTf = cc.transform;
+        }
+        if (!playerTf)
+        {
+            Debug.LogError($"[{name}] Player (CharacterController) not found", this);
             enabled = false;
             return;
         }
@@ -61,119 +102,193 @@ public class CollisionSound : MonoBehaviour
         headTf = GameData.playerHead;
         if (!headTf)
         {
-            Debug.LogError("GameData.playerHead is not set");
+            Debug.LogError($"[{name}] GameData.playerHead is not set (is GyroscopeDataReader on the camera?)", this);
             enabled = false;
             return;
         }
 
-        for (int i = 0; i < audioSources.Length; i++)
-        {
-            var src = audioSources[i];
-            if (!src) continue;
-            var col = src.GetComponent<Collider>();
+        if (audioSources == null || audioSources.Length == 0)
+            audioSources = GetComponentsInChildren<AudioSource>(true);
 
+        AudioClip noise = WhiteNoiseClip.Get(cfg.noiseSeed, cfg.noiseAmplitude, 4f, cfg.noiseColor);
+        var rng = new System.Random(cfg.noiseSeed);
+        float headY = headTf.position.y;
+
+        emitterRoot = new GameObject(name + "_Emitters").transform;
+        emitterRoot.SetParent(transform.parent, false);   // outside the (possibly mirrored) obstacle hierarchy
+
+        foreach (var template in audioSources)
+        {
+            if (!template) continue;
+            Collider col = PhysicalCollider(template.gameObject);
+            if (!col)
+            {
+                Debug.LogWarning($"[{name}] {template.name} has an AudioSource but no Collider, skipped", template);
+                continue;
+            }
+
+            // The serialized source stays as a silent template; a dedicated emitter does the playing.
+            template.Stop();
+            template.enabled = false;
+
+            var go = new GameObject(template.gameObject.name);
+            go.transform.SetParent(emitterRoot, false);
+            var p = template.transform.position;
+            go.transform.position = new Vector3(p.x, headY, p.z);
+
+            var src = go.AddComponent<AudioSource>();
+            src.clip = noise;
+            src.loop = true;
+            src.playOnAwake = false;
             src.spatialBlend = 1f;
+            src.spatialize = cfg.spatialize;   // effective only when a spatializer plugin is selected
+            src.dopplerLevel = 0f;             // no pitch wobble on a noise source while walking
+            src.spread = 0f;
+            src.rolloffMode = AudioRolloffMode.Linear;
             src.minDistance = minDistance;
             src.maxDistance = maxDistance;
+            src.priority = template.priority;
+            src.volume = 1f;
             src.Play();
+            if (cfg.randomizeNoisePhase)
+                src.timeSamples = rng.Next(noise.samples);
 
             sources.Add(new SoundSource
             {
-                go = src.gameObject,
-                tf = src.transform,
+                tf = template.transform,
                 col = col,
+                emitter = go.transform,
                 audio = src,
-                wasInside = false
+                name = template.gameObject.name,
+                inside = false,
+                phase = (float)rng.NextDouble(),
+                pulsing = false
             });
         }
 
-        for (int i = 0; i < sources.Count; i++)
-        {
-            SoundSource src = sources[i];
-
-            if (!Mathf.Approximately(src.tf.position.y, GameData.playerHead.position.y))
-                src.tf.position = new Vector3(src.tf.position.x, GameData.playerHead.position.y, src.tf.position.z);
-        }
-
         if (sources.Count == 0)
+            Debug.LogWarning($"[{name}] No valid AudioSource with Collider found.", this);
+
+        initialised = true;
+    }
+
+    /// <summary>The non-trigger collider of an obstacle (the prefab also has an enlarged trigger).</summary>
+    private static Collider PhysicalCollider(GameObject go)
+    {
+        Collider any = null;
+        foreach (var c in go.GetComponents<Collider>())
         {
-            Debug.LogWarning($"[{name}] No valid AudioSource found from non-trigger Collider.");
+            if (!c.isTrigger) return c;
+            any ??= c;
         }
+        return any;
     }
 
     private void Update()
     {
-        if (!SimpleCapsuleWithStickMovement.isMeasuring) return;
+        if (!initialised) return;
 
-        var playerPos = playerTf.position;
-        insideThisFrame.Clear();
+        Vector3 playerPos = playerTf.position;
+        float headY = headTf.position.y;
+        int insideCount = 0;
+        float bestDist = float.PositiveInfinity;
+        int bestIdx = -1;
+        bool pulsed = cfg.Pulsed;
+        float dt = Time.unscaledDeltaTime;
 
-        // ----------------------------------------------------------
-        // 1. Collision check
-        // ----------------------------------------------------------
         for (int i = 0; i < sources.Count; i++)
         {
             SoundSource src = sources[i];
+            bool changed = false;
 
-            // Match Y to player
-            if (!Mathf.Approximately(src.tf.position.y, playerPos.y))
-                src.tf.position = new Vector3(src.tf.position.x, playerPos.y, src.tf.position.z);
+            // The prefab places obstacles at arbitrary heights and relies on this script to
+            // bring them to the player's level, so the collider is where the body is.
+            Vector3 op = src.tf.position;
+            if (!Mathf.Approximately(op.y, playerPos.y))
+                src.tf.position = new Vector3(op.x, playerPos.y, op.z);
 
-            float dist = Vector3.Distance(src.col.ClosestPoint(playerPos), playerPos);
-            var id = src.go.GetEntityId();
+            // Nearest point of the obstacle to the body: distance for the zone logic,
+            // and (at ear height) the position the sound comes from.
+            Vector3 closest = src.col.ClosestPoint(playerPos);
+            float dist = Vector3.Distance(new Vector3(closest.x, 0f, closest.z), new Vector3(playerPos.x, 0f, playerPos.z));
+            Vector3 emitterPos = new Vector3(closest.x, headY, closest.z);
+            src.emitter.position = emitterPos;
 
-            bool isInside = dist <= minDistance;
-            if (isInside)
+            if (dist < bestDist) { bestDist = dist; bestIdx = i; }
+
+            if (!src.inside && dist <= minDistance)
             {
-                GameData.isHitting = true;
-                insideThisFrame.Add(id);
+                src.inside = true;
+                changed = true;
+                Counter++;
+                float az = Azimuth(emitterPos);
+                ResearchLogger.Instance.LogZoneEnter(src.name, az, emitterPos);
+                if (HapticsEnabled) HapticCue.Side(az);
+            }
+            else if (src.inside && dist > maxDistance)
+            {
+                src.inside = false;
+                changed = true;
+                ResearchLogger.Instance.LogZoneExit(src.name, emitterPos);
+            }
 
-                if (!src.wasInside)
+            if (src.inside) insideCount++;
+
+            if (pulsed)
+            {
+                // Modulate only sources that can be heard; others keep volume 1 (silenced by rolloff).
+                if (dist < maxDistance + 0.5f)
                 {
-                    src.wasInside = true;
-                    sources[i] = src;
-                    RegisterNewCollision(i);
+                    float t = Mathf.InverseLerp(minDistance, maxDistance, dist);
+                    float rate = Mathf.Lerp(cfg.pulseMaxHz, cfg.pulseMinHz, t);
+                    src.phase = Mathf.Repeat(src.phase + rate * dt, 1f);
+                    float env = 0.5f * (1f - Mathf.Cos(2f * Mathf.PI * src.phase));
+                    src.audio.volume = env * env;
+                    src.pulsing = true;
+                    changed = true;
+                }
+                else if (src.pulsing)
+                {
+                    src.audio.volume = 1f;
+                    src.pulsing = false;
+                    changed = true;
                 }
             }
-            else if (dist > maxDistance && src.wasInside)
-            {
-                GameData.isHitting = false;
 
-                src.wasInside = false;
-                sources[i] = src;
-            }
+            if (changed) sources[i] = src;
+        }
+
+        InsideCount = insideCount;
+        GameData.isHitting = insideCount > 0;
+
+        if (bestIdx >= 0)
+        {
+            NearestName = sources[bestIdx].name;
+            NearestDistance = bestDist;
+            NearestAzimuthDeg = Azimuth(sources[bestIdx].emitter.position);
+        }
+        else
+        {
+            NearestName = "";
+            NearestDistance = float.NaN;
+            NearestAzimuthDeg = float.NaN;
         }
     }
 
-    private void RegisterNewCollision(int sourceIndex)
-    {
-        SoundSource src = sources[sourceIndex];
-        Counter++;
-        Collisions.AppendLine($"Collision with {src.go.name}");
-        LogSide(src.go.name, src.tf.position);
+    private bool HapticsEnabled =>
+        ResearchLogger.Instance.Stage == "training" ? cfg.trainingHaptics : cfg.mazeHaptics;
 
-        activeSamples.Add(new ActiveSample
-        {
-            sourceIndex = sourceIndex,
-            timer = 1f,
-            remainingSamples = directionSamples
-        });
+    /// <summary>Signed horizontal angle from head forward to the point: negative = left, positive = right.</summary>
+    private float Azimuth(Vector3 worldPoint)
+    {
+        Vector3 fwd = Vector3.ProjectOnPlane(headTf.forward, Vector3.up);
+        Vector3 to = Vector3.ProjectOnPlane(worldPoint - headTf.position, Vector3.up);
+        if (fwd.sqrMagnitude < 1e-6f || to.sqrMagnitude < 1e-6f) return 0f;
+        return Vector3.SignedAngle(fwd, to, Vector3.up);
     }
 
-    private void LogSide(string name, Vector3 sourcePos)
+    public static void ResetCounters()
     {
-        Vector3 forward = headTf.forward;
-        Vector3 toSrc = (sourcePos - headTf.position).normalized;
-        float side = Vector3.Cross(forward, toSrc).y;
-
-        string sideText = side > 0.01f ? "Left" : (side < -0.01f ? "Right" : "Center");
-        HitSide.AppendLine($"Hit: {name} side: {sideText}");
-    }
-
-    public static void ResetLogs()
-    {
-        Collisions.Clear();
-        HitSide.Clear();
         Counter = 0;
     }
 }
