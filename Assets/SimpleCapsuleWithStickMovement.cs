@@ -28,7 +28,7 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
     [SerializeField] private GameObject measurePanel;
 
     private const string CalibrationHint =
-        "\nPrzed Tobą słychać szum przeszkody. Ustaw jego głośność na lewym kontrolerze: Y głośniej, X ciszej.";
+        "Głośność szumu: Y głośniej, X ciszej. Dalej: A";
 
     // --- Measurement ---
     public static bool isMeasuring = false;
@@ -71,6 +71,9 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
 
         AudioListener.volume = cfg.startVolume;
 
+        if (cfg.headPushback && !TryGetComponent<HeadCollisionPushback>(out _))
+            gameObject.AddComponent<HeadCollisionPushback>();
+
         if (cfg.mazeMirror)
         {
             Transform map = lab1.transform.parent ? lab1.transform.parent : lab1.transform;
@@ -90,7 +93,7 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         lab2.SetActive(false);
         if (startPanel) startPanel.SetActive(true);
         if (measurePanel) measurePanel.SetActive(false);
-        lastPos = transform.position;
+        lastPos = GameData.playerHead ? GameData.playerHead.position : transform.position;
 
         CollectFinishZones();
 
@@ -112,7 +115,8 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         if (sessionEnded) return;
 
         // Distance travelled (horizontal) for the whole session and for the maze stage.
-        Vector3 current = transform.position;
+        // Measured on the head: physical walking moves the camera, not the XR Origin root.
+        Vector3 current = GameData.playerHead ? GameData.playerHead.position : transform.position;
         float step = Vector3.Distance(new Vector3(current.x, 0, current.z), new Vector3(lastPos.x, 0, lastPos.z));
         lastPos = current;
         totalDistance += step;
@@ -203,10 +207,12 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         if (!startPanel) return;
         var text = startPanel.GetComponentInChildren<TMP_Text>(true);
         if (!text || text.text.Contains("głośniej")) return;
+        // Replace the last line ("Wciśnij przycisk A ...") with one of similar length so the
+        // panel layout (line count and wrapping) stays exactly as designed in the prefab.
         int cut = text.text.LastIndexOf('\n');
         text.text = cut > 0
-            ? text.text.Substring(0, cut) + CalibrationHint + text.text.Substring(cut)
-            : text.text + CalibrationHint;
+            ? text.text.Substring(0, cut + 1) + CalibrationHint
+            : text.text + "\n" + CalibrationHint;
     }
 
     private void StartMeasurement()
@@ -214,7 +220,7 @@ public class SimpleCapsuleWithStickMovement : MonoBehaviour
         isMeasuring = true;
         mazeTime = 0f;
         mazeDistance = 0f;
-        lastPos = transform.position;
+        lastPos = GameData.playerHead ? GameData.playerHead.position : transform.position;
         CollisionSound.ResetCounters();
         ResearchLogger.Instance.SetStage("maze");
     }

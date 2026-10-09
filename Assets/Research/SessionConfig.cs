@@ -56,6 +56,8 @@ public class SessionConfig
     public bool mazeHaptics = false;
     [Tooltip("The confirm button is ignored on the training finish zone before this many seconds of training.")]
     public float minTrainingSeconds = 0f;
+    [Tooltip("Push the XR Origin back when the head (physical walking, simulator) enters an obstacle; each push is logged as a contact.")]
+    public bool headPushback = true;
 
     public const string SonificationContinuous = "continuous";
     public const string SonificationPulsed = "pulsed";

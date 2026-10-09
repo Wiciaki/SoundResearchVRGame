@@ -67,6 +67,7 @@ $rows = for ($i = 0; $i -lt $Participants; $i++) {
         trainingHaptics     = $TrainingHaptics
         mazeHaptics         = $false
         minTrainingSeconds  = $MinTrainingSeconds
+        headPushback        = $true
     }
     $json = $cfg | ConvertTo-Json -Depth 3
     [System.IO.File]::WriteAllText((Join-Path $Out "$id.json"), $json, [System.Text.UTF8Encoding]::new($false))

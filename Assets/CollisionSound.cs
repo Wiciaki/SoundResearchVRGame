@@ -69,7 +69,38 @@ public class CollisionSound : MonoBehaviour
     private void OnEnable()
     {
         Active = this;
+        HideInvisibleRenderers();
         if (emitterRoot) emitterRoot.gameObject.SetActive(true);
+    }
+
+    private bool renderersChecked;
+
+    /// <summary>
+    /// Obstacles meant to be invisible use a transparent material with alpha 0. A renderer
+    /// with such a material still draws for the first frame after SetActive (and shows a
+    /// placeholder while the editor compiles the shader), which reveals the maze layout for
+    /// a split second. Disabling those renderers makes the invisibility independent of shaders.
+    /// Runs in OnEnable, i.e. synchronously inside SetActive(true), before any rendering.
+    /// </summary>
+    private void HideInvisibleRenderers()
+    {
+        if (renderersChecked) return;
+        renderersChecked = true;
+        int hidden = 0;
+        foreach (var r in GetComponentsInChildren<Renderer>(true))
+        {
+            var mats = r.sharedMaterials;
+            if (mats == null || mats.Length == 0) continue;
+            bool invisible = true;
+            foreach (var m in mats)
+            {
+                if (!m || !m.HasProperty("_BaseColor") && !m.HasProperty("_Color")) { invisible = false; break; }
+                Color c = m.HasProperty("_BaseColor") ? m.GetColor("_BaseColor") : m.color;
+                if (c.a > 0.001f) { invisible = false; break; }
+            }
+            if (invisible) { r.enabled = false; hidden++; }
+        }
+        if (hidden > 0) Debug.Log($"[{name}] {hidden} fully transparent renderers disabled");
     }
 
     private void OnDisable()
@@ -188,8 +219,13 @@ public class CollisionSound : MonoBehaviour
     {
         if (!initialised) return;
 
-        Vector3 playerPos = playerTf.position;
-        float headY = headTf.position.y;
+        // Use the HEAD for everything horizontal. The XR Origin root (playerTf) only moves with
+        // stick locomotion; physical walking and the device simulator move the camera inside
+        // the tracking space while the root stays put. The root supplies only the floor height.
+        Vector3 headPos = headTf.position;
+        float headY = headPos.y;
+        float bodyY = playerTf.position.y;
+        Vector3 probe = new Vector3(headPos.x, bodyY, headPos.z);
         int insideCount = 0;
         float bestDist = float.PositiveInfinity;
         int bestIdx = -1;
@@ -204,13 +240,13 @@ public class CollisionSound : MonoBehaviour
             // The prefab places obstacles at arbitrary heights and relies on this script to
             // bring them to the player's level, so the collider is where the body is.
             Vector3 op = src.tf.position;
-            if (!Mathf.Approximately(op.y, playerPos.y))
-                src.tf.position = new Vector3(op.x, playerPos.y, op.z);
+            if (Mathf.Abs(op.y - bodyY) > 0.01f)
+                src.tf.position = new Vector3(op.x, bodyY, op.z);
 
-            // Nearest point of the obstacle to the body: distance for the zone logic,
-            // and (at ear height) the position the sound comes from.
-            Vector3 closest = src.col.ClosestPoint(playerPos);
-            float dist = Vector3.Distance(new Vector3(closest.x, 0f, closest.z), new Vector3(playerPos.x, 0f, playerPos.z));
+            // Nearest point of the obstacle to the participant (horizontal): distance for the
+            // zone logic, and (at ear height) the position the sound comes from.
+            Vector3 closest = src.col.ClosestPoint(probe);
+            float dist = Vector3.Distance(new Vector3(closest.x, 0f, closest.z), new Vector3(probe.x, 0f, probe.z));
             Vector3 emitterPos = new Vector3(closest.x, headY, closest.z);
             src.emitter.position = emitterPos;
 

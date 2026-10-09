@@ -133,6 +133,7 @@ public sealed class ResearchLogger : MonoBehaviour
             trainingHaptics = Config.trainingHaptics,
             mazeHaptics = Config.mazeHaptics,
             minTrainingSeconds = Config.minTrainingSeconds,
+            headPushback = Config.headPushback,
         };
         File.WriteAllText(Path.Combine(SessionDir, "meta.json"), JsonUtility.ToJson(m, true));
     }
@@ -299,7 +300,7 @@ public sealed class ResearchLogger : MonoBehaviour
         public int noiseSeed;
         public bool randomizeNoisePhase;
         public string sonification, noiseColor;
-        public bool spatialize, spatializerActive, mazeMirror, volumeCalibration, trainingHaptics, mazeHaptics;
+        public bool spatialize, spatializerActive, mazeMirror, volumeCalibration, trainingHaptics, mazeHaptics, headPushback;
         public float pulseMinHz, pulseMaxHz, startVolume, minTrainingSeconds;
     }
 

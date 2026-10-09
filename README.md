@@ -31,6 +31,7 @@ więc nie trzeba budować osobnych wersji aplikacji.
 | `volumeCalibration`, `startVolume` | | kalibracja przez uczestnika albo stała głośność dla wszystkich |
 | `trainingHaptics`, `mazeHaptics` | | wibracja po stronie przeszkody w treningu / w labiryncie (ta druga jako osobny czynnik) |
 | `minTrainingSeconds` | sekundy | minimalny czas treningu, wcześniejsze A na szachownicy jest ignorowane i logowane |
+| `headPushback` | `true`, `false` | gdy głowa (chodzenie fizyczne, symulator) wejdzie w przeszkodę, cały XR Origin jest odpychany; każde odepchnięcie to zdarzenie `contact` |
 
 Schemat bazowy (jedna próba, porównanie międzyosobowe): `Tools/New-StudyPlan.ps1` losuje
 przydział w zrównoważonych blokach (każda komórka raz na blok), zapisuje `plan/plan.csv`
@@ -66,7 +67,8 @@ tworzy go z wartościami domyślnymi przy pierwszym uruchomieniu.
   "startVolume": 0.7,
   "trainingHaptics": true,
   "mazeHaptics": false,
-  "minTrainingSeconds": 60.0
+  "minTrainingSeconds": 60.0,
+  "headPushback": true
 }
 ```
 
@@ -130,7 +132,7 @@ Kolumny: `t_s, stage, event, subject, value, x, y, z, detail`.
 | `finish_enter`, `finish_exit` | wejście/zejście z pola mety | |
 | `zone_enter` | wejście w strefę `soundMinDistance` przeszkody | nazwa / azymut / `left`, `right`, `center` |
 | `zone_exit` | wyjście poza `soundMaxDistance` (histereza) | nazwa |
-| `contact` | fizyczne zderzenie CharacterControllera | nazwa collidera / azymut |
+| `contact` | zderzenie CharacterControllera (drążek) albo odepchnięcie głowy od przeszkody | nazwa collidera / azymut |
 | `session_end`, `session_abort` | koniec normalny / przerwanie | |
 
 `zone_enter` to miara "jak blisko podszedł", `contact` to realne uderzenie. Dawny
@@ -179,6 +181,7 @@ bez niego nie da się zrobić builda na gogle.
 | `Assets/Research/VolumeCalibration.cs` | kalibracja głośności na ekranie startowym |
 | `Assets/Research/MazeMirror.cs` | lustrzane odbicie mapy |
 | `Assets/Research/HapticCue.cs` | wibracja kontrolera po stronie przeszkody |
+| `Assets/Research/HeadCollisionPushback.cs` | nie pozwala głowie wejść w przeszkodę (chodzenie fizyczne, symulator) |
 | `Assets/Research/WhiteNoiseClip.cs` | generator szumu |
 | `Tools/New-StudyPlan.ps1` | zrównoważony przydział warunków + pliki konfiguracyjne |
 | `Tools/Push-SessionConfig.ps1`, `Tools/Pull-Sessions.ps1` | adb: wgranie konfiguracji, pobranie sesji |
